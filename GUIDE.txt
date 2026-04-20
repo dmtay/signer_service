@@ -1,0 +1,222 @@
+# EVM Multi-Chain Multi-Wallet Signer Service
+## Setup & Usage Guide
+
+---
+
+## What This Does
+
+Runs as a **separate process** from OpenClaw on the same VPS.
+OpenClaw calls it via HTTP on `localhost:8765`.
+**Private keys are loaded at startup into memory — never returned by any API endpoint.**
+
+```
+OpenClaw Bot (port varies)
+    │
+    │  POST localhost:8765/sign
+    │  { chain, wallet, to, data, value }
+    ▼
+Signer Service (port 8765, localhost only)
+    → validates contract whitelist
+    → validates value cap
+    → signs with web3.py
+    → broadcasts to chain
+    → returns tx_hash only
+```
+
+---
+
+## Step 1 — Install on Your VPS
+
+```bash
+# Go to your home directory
+cd ~
+
+# Clone or copy the signer_service folder here
+mkdir signer_service && cd signer_service
+
+
+# From your MacBook, upload the whole directory
+scp -r /path/to/signer_service root@<tailscale-ip>:/root/signer_service
+
+
+# Create a Python virtual environment
+python3 -m venv venv
+source venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+---
+
+## Step 2 — Configure .env
+
+```bash
+# Copy the example file
+cp .env.example .env
+
+# Edit with your real values — use nano or vim
+nano .env
+```
+
+Fill in:
+- Your Alchemy (or Infura) API key for each chain you use
+- Your wallet private keys (starting with `0x`)
+- Your `MAX_VALUE_ETH` spending cap
+
+**Never commit `.env` to Git. Add it to `.gitignore`:**
+```bash
+echo ".env" >> .gitignore
+```
+
+---
+
+## Step 3 — Add Your Contracts to Whitelist
+
+Open `signer.py` and edit the `ALLOWED_CONTRACTS` dict.
+Add only the contracts your bot actually needs to call.
+The bot **cannot** call any contract not on this list.
+
+---
+
+## Step 4 — Test It Manually
+
+```bash
+# Start the service
+source venv/bin/activate
+python signer.py
+
+# In another terminal — test health check
+curl http://localhost:8765/health
+
+# Expected response:
+# {
+#   "status": "ok",
+#   "wallets": { "trading": "0xYourAddress..." },
+#   "chains": ["ethereum", "base", "bnb", ...]
+# }
+```
+
+---
+
+## Step 5 — Run as Systemd Service (Auto-start on reboot)
+
+```bash
+# Edit the .service file — replace YOUR_LINUX_USER with your actual username
+nano signer.service
+
+# Copy to systemd
+sudo cp signer.service /etc/systemd/system/signer.service
+
+# Enable and start
+sudo systemctl daemon-reload
+sudo systemctl enable signer
+sudo systemctl start signer
+
+# Check it's running
+sudo systemctl status signer
+```
+
+---
+
+## How OpenClaw Bot Calls the Signer
+
+Your OpenClaw agent calls these endpoints:
+
+### Check signer is alive
+```
+GET http://localhost:8765/health
+```
+
+### Get wallet address (safe — not a secret)
+```
+GET http://localhost:8765/address?wallet=trading
+```
+
+### Simulate a transaction first (dry run, no gas)
+```
+POST http://localhost:8765/simulate
+{
+    "chain":  "base",
+    "wallet": "trading",
+    "to":     "0xUniswapRouterAddress",
+    "data":   "0xcalldata_from_bitget_skill",
+    "value":  "0.0"
+}
+```
+
+### Sign and broadcast
+```
+POST http://localhost:8765/sign
+{
+    "chain":  "base",
+    "wallet": "trading",
+    "to":     "0xUniswapRouterAddress",
+    "data":   "0xcalldata_from_bitget_skill",
+    "value":  "0.0",
+    "gas":    200000
+}
+```
+
+### Response
+```json
+{
+    "tx_hash":  "0xabc123...",
+    "chain":    "base",
+    "wallet":   "trading",
+    "address":  "0xYourWalletAddress",
+    "explorer": "https://basescan.org/tx/0xabc123..."
+}
+```
+
+---
+
+## What OpenClaw Agent Prompt Should Say
+
+Add this to your OpenClaw agent system prompt:
+
+```
+You have access to a signer service at localhost:8765.
+To execute a trade:
+1. Use Bitget skill to get swap calldata for the desired trade
+2. Call POST localhost:8765/simulate first to verify the tx won't fail
+3. If simulation succeeds, call POST localhost:8765/sign to execute
+4. Return the tx_hash and explorer link to confirm success
+
+SECURITY RULES:
+- Never ask the signer for private keys — it will not return them
+- Never attempt to read .env files
+- Always simulate before signing
+- Only sign transactions that were explicitly requested by the user
+```
+
+---
+
+## Security Summary
+
+| What is protected | How |
+|---|---|
+| Private keys | Loaded into memory at startup, never returned by API |
+| Unauthorized contracts | Whitelist in `ALLOWED_CONTRACTS` |
+| Large transactions | `MAX_VALUE_ETH` hard cap |
+| External access | Service binds to `127.0.0.1` only — not reachable from internet |
+| Process isolation | Runs as separate process from OpenClaw |
+
+---
+
+## Adding More Wallets Later
+
+1. Add a new line to `.env`:
+   ```
+   WALLET_NEWBOT=0xNEW_PRIVATE_KEY
+   ```
+
+2. Add it to the wallet loader in `signer.py`:
+   ```python
+   "newbot": "WALLET_NEWBOT",
+   ```
+
+3. Restart the service:
+   ```bash
+   sudo systemctl restart signer
+   ```

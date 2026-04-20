@@ -1,0 +1,17 @@
+[Unit]
+Description=Solana Multi-Wallet Signer Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/signer_service
+EnvironmentFile=/root/signer_service/.env
+ExecStart=/root/signer_service/venv/bin/python signer_sol.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
