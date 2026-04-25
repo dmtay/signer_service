@@ -158,8 +158,12 @@ def _explorer(chain: str) -> str:
     }.get(chain, "")
 
 
-def _send_tx(w3: Web3, account: LocalAccount, tx: dict) -> str:
-    """Sign and broadcast a transaction dict. Returns tx hash hex."""
+def _send_tx(w3: Web3, account: LocalAccount, tx: dict, wait: bool = True, timeout: int = 60) -> str:
+    """
+    Sign, broadcast, and optionally wait for confirmation.
+    Raises RuntimeError if the transaction reverts on-chain.
+    Returns tx hash hex.
+    """
     # Fill EIP-1559 fees if not provided by LI.FI
     if "maxFeePerGas" not in tx and "gasPrice" not in tx:
         base_fee     = w3.eth.get_block("latest")["baseFeePerGas"]
@@ -171,9 +175,23 @@ def _send_tx(w3: Web3, account: LocalAccount, tx: dict) -> str:
     tx.setdefault("chainId", w3.eth.chain_id)
     tx.setdefault("from",    account.address)
 
-    signed   = w3.eth.account.sign_transaction(tx, account.key)
-    tx_hash  = w3.eth.send_raw_transaction(signed.raw_transaction)
-    return tx_hash.hex()
+    signed  = w3.eth.account.sign_transaction(tx, account.key)
+    tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+    tx_hex  = tx_hash.hex()
+
+    if not tx_hex.startswith("0x"):
+        tx_hex = "0x" + tx_hex
+
+    if wait:
+        receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=timeout)
+        if receipt.status == 0:
+            raise RuntimeError(
+                f"Transaction reverted on-chain. "
+                f"Hash: {tx_hex} | Gas used: {receipt.gasUsed}"
+            )
+        logger.info(f"✅ Confirmed | hash={tx_hex} | gasUsed={receipt.gasUsed} | block={receipt.blockNumber}")
+
+    return tx_hex
 
 
 def _ensure_allowance(w3: Web3, account: LocalAccount, token_address: str, spender: str, amount: int) -> str | None:
@@ -189,7 +207,7 @@ def _ensure_allowance(w3: Web3, account: LocalAccount, token_address: str, spend
         return None
 
     logger.info(f"⚠️ Approving {spender} to spend {amount} of {token_address}")
-    approve_data = token.encodeABI(fn_name="approve", args=[
+    approve_data = token.encode_abi("approve", args=[
         Web3.to_checksum_address(spender),
         amount,
     ])
@@ -345,7 +363,7 @@ def sign_and_send():
             "chain":    chain,
             "wallet":   wallet_name,
             "address":  account.address,
-            "explorer": f"{_explorer(chain)}{tx_hash}",
+            "explorer": f"{_explorer(chain)}{tx_hash if tx_hash.startswith('0x') else '0x' + tx_hash}",
         })
 
     except Exception as e:
@@ -628,7 +646,7 @@ def lifi_swap():
                 "feeCosts":        estimate.get("feeCosts"),
                 "gasCosts":        estimate.get("gasCosts"),
             },
-            "explorer": f"{_explorer(from_chain)}{tx_hash}",
+            "explorer": f"{_explorer(from_chain)}{tx_hash if tx_hash.startswith('0x') else '0x' + tx_hash}",
         })
 
     except Exception as e:
